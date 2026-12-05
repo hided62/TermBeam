@@ -15,6 +15,24 @@ const { setupAuthRoutes } = require('./auth-routes');
 const { safeNextPath } = require('./auth');
 
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
+const APP_PAGE = path.join(PUBLIC_DIR, 'index.html');
+
+function allowAppWebAssembly(res) {
+  // The Sixel decoder uses WebAssembly. SPA navigation can open a terminal
+  // from any app page, including the login screen.
+  const policy = res.get('Content-Security-Policy');
+  if (policy) {
+    res.set(
+      'Content-Security-Policy',
+      policy.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'"),
+    );
+  }
+}
+
+function sendAppPage(_req, res) {
+  allowAppWebAssembly(res);
+  res.sendFile(APP_PAGE);
+}
 
 // Resolve a user-provided path relative to rootDir and verify it stays within bounds.
 // Returns the resolved path or null if it escapes rootDir.
@@ -142,7 +160,14 @@ function setupRoutes(
     res.set('Service-Worker-Allowed', '/');
     next();
   });
-  app.use(express.static(PUBLIC_DIR, { index: false }));
+  app.use(
+    express.static(PUBLIC_DIR, {
+      index: false,
+      setHeaders(res, filePath) {
+        if (filePath === APP_PAGE) allowAppWebAssembly(res);
+      },
+    }),
+  );
 
   // Preferences API (mounted after rate limiters so it picks up apiRateLimit).
   if (configDir) {
@@ -160,7 +185,7 @@ function setupRoutes(
     if (token && auth.validateToken(token)) {
       return res.redirect(safeNextPath(req.query.next) || '/');
     }
-    res.sendFile('index.html', { root: PUBLIC_DIR });
+    sendAppPage(req, res);
   });
 
   // Version API — recomputes per request so dev source checkouts surface new
@@ -395,17 +420,12 @@ function setupRoutes(
   }
 
   // Pages — always serve React SPA
-  app.get('/', pageRateLimit, autoLogin, auth.middleware, (_req, res) =>
-    res.sendFile('index.html', { root: PUBLIC_DIR }),
-  );
-  app.get('/terminal', pageRateLimit, autoLogin, auth.middleware, (_req, res) =>
-    res.sendFile('index.html', { root: PUBLIC_DIR }),
-  );
-  app.get('/agent', pageRateLimit, autoLogin, auth.middleware, (_req, res) =>
-    res.sendFile('index.html', { root: PUBLIC_DIR }),
-  );
-  app.get('/code/:sessionId', pageRateLimit, autoLogin, auth.middleware, (_req, res) =>
-    res.sendFile('index.html', { root: PUBLIC_DIR }),
+  app.get(
+    ['/', '/terminal', '/agent', '/code/:sessionId'],
+    pageRateLimit,
+    autoLogin,
+    auth.middleware,
+    sendAppPage,
   );
 
   // Share token — generates a temporary share token for the share button

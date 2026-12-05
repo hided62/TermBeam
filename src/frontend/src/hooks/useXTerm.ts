@@ -1,6 +1,7 @@
 import { useRef, useEffect, useCallback, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { ImageAddon } from '@xterm/addon-image';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { CanvasAddon } from '@xterm/addon-canvas';
@@ -127,6 +128,14 @@ export function useXTerm(options: UseXTermOptions = {}): UseXTermReturn {
     term.loadAddon(fitAddonInstance);
     term.loadAddon(search);
     term.loadAddon(webLinks);
+    term.loadAddon(
+      new ImageAddon({
+        iipSupport: false,
+        pixelLimit: 2048 * 2048,
+        sixelSizeLimit: 4 * 1024 * 1024,
+        storageLimit: 32,
+      }),
+    );
 
     // Let Ctrl+K, Ctrl+F, and Escape (when overlays are open) propagate to the document
     term.attachCustomKeyEventHandler((e) => {

@@ -8,6 +8,10 @@ const ACTIVE_THRESHOLD = 60000; // 60 seconds
 // through the PTY as visible text, accumulating on each refresh.
 const OSC_COLOR_RE = /\x1b\](?:4;\d+|10|11|12);[^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
+// Clipboard requests must not be included in scrollback sent on reattach.
+const OSC_CLIPBOARD_RE =
+  /(?:\x1b\]|\x9d)0*52;[^\x07\x18\x1a\x1b\x9c]*(?:\x07|\x1b\\|\x9c|(?=[\x18\x1a\x1b]|$))/g;
+
 // Alternate screen buffer sequences (DECSET/DECRST 1049, 1047, 47) cause
 // screen wipes on replay: entering alt screen hides the normal buffer content
 // and re-entering on replay makes the terminal appear blank/wiped.
@@ -26,6 +30,7 @@ function sanitizeForReplay(buf) {
   buf = buf.replace(ALT_SCREEN_PAIR_RE, '');
   buf = buf.replace(ALT_SCREEN_BARE_RE, '');
   buf = buf.replace(CLEAR_SCROLLBACK_RE, '');
+  buf = buf.replace(OSC_CLIPBOARD_RE, '');
   return buf;
 }
 

@@ -1134,7 +1134,17 @@ describe('WebSocket', () => {
       assert.strictEqual(sanitizeForReplay(buf), '');
     });
 
-    it('should preserve non-color OSC sequences (title, hyperlinks)', () => {
+    it('should strip OSC 52 clipboard requests and their payloads', () => {
+      const buf = 'hello\x1b]52;c;dGVzdA==\x07\x1b]52;;dGVzdA==\x1b\\\x9d052;c;?\x9cworld';
+      assert.strictEqual(sanitizeForReplay(buf), 'helloworld');
+      assert.strictEqual(sanitizeForReplay('hello\x1b]52;c;dGVz'), 'hello');
+      assert.strictEqual(
+        sanitizeForReplay('hello\x1b]52;c;dGVz\x1b[32mworld'),
+        'hello\x1b[32mworld',
+      );
+    });
+
+    it('should preserve OSC sequences for titles and hyperlinks', () => {
       const buf = 'hello\x1b]0;my title\x07\x1b]8;;https://example.com\x07link\x1b]8;;\x07world';
       assert.strictEqual(sanitizeForReplay(buf), buf);
     });

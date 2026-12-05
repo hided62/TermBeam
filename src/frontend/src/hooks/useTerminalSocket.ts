@@ -16,6 +16,7 @@ export interface UseTerminalSocketOptions {
   terminal: Terminal | null;
   onExit?: (sessionId: string) => void;
   onConnected?: () => void;
+  onClipboardWrite?: (text: string) => void;
 }
 
 export interface UseTerminalSocketReturn {
@@ -35,6 +36,7 @@ const KEEPALIVE_INTERVAL = 15_000;
 // handoff: the relay keeps a dead TCP leg "open").
 const PONG_TIMEOUT = 40_000;
 const WS_CLOSE_UNAUTHORIZED = 4401;
+const MAX_CLIPBOARD_BYTES = 100_000;
 
 // Original document title, saved once for title-bullet indicator
 const originalTitle = document.title;
@@ -46,6 +48,24 @@ const attachGrace = new Map<string, ReturnType<typeof setTimeout>>();
 // Strip OSC 4/10/11/12 sequences that can cause display issues
 function stripOscSequences(data: string): string {
   return data.replace(/\x1b\](?:4|10|11|12);[^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+}
+
+function decodeClipboardWrite(data: string): string | null {
+  const separator = data.indexOf(';');
+  if (separator < 0) return null;
+  const target = data.slice(0, separator);
+  if (target !== '' && target !== 'c') return null;
+  const encoded = data.slice(separator + 1);
+  if (!encoded || encoded === '?' || encoded.length > 4 * Math.ceil(MAX_CLIPBOARD_BYTES / 3)) {
+    return null;
+  }
+  try {
+    const bytes = Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0));
+    if (bytes.length > MAX_CLIPBOARD_BYTES) return null;
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
 }
 
 function jitter(ms: number): number {
@@ -67,7 +87,8 @@ function handleVisibilityChange() {
 document.addEventListener('visibilitychange', handleVisibilityChange);
 
 export function useTerminalSocket(options: UseTerminalSocketOptions): UseTerminalSocketReturn {
-  const { sessionId, terminal, onExit, onConnected } = options;
+  const { sessionId, terminal, onExit, onConnected, onClipboardWrite } = options;
+  const clipboardWriteRef = useRef(onClipboardWrite);
   const wsRef = useRef<WebSocket | null>(null);
   const attemptRef = useRef(0);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -82,6 +103,10 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): UseTermina
   const [connected, setConnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [inputBlockedAt, setInputBlockedAt] = useState<number | null>(null);
+
+  useEffect(() => {
+    clipboardWriteRef.current = onClipboardWrite;
+  }, [onClipboardWrite]);
 
   const clearTimers = useCallback(() => {
     if (reconnectTimerRef.current) {
@@ -145,6 +170,14 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): UseTermina
     pausedRef.current = false;
     const connection = useConnectionStore.getState();
     const unregister = connection.registerSocket();
+    let replayWritesPending = 0;
+    const clipboardDisposable = terminal.parser.registerOscHandler(52, (data) => {
+      if (replayWritesPending === 0) {
+        const text = decodeClipboardWrite(data);
+        if (text) clipboardWriteRef.current?.(text);
+      }
+      return true;
+    });
 
     // RAF-based write coalescer to batch rapid terminal output and reduce flicker
     let writeBuffer = '';
@@ -310,7 +343,11 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): UseTermina
             rafPending = false;
             terminal.reset();
             if (msg.data) {
-              terminal.write(stripOscSequences(msg.data));
+              // xterm parses queued writes asynchronously.
+              replayWritesPending++;
+              terminal.write(stripOscSequences(msg.data), () => {
+                replayWritesPending--;
+              });
             }
             break;
           }
@@ -521,6 +558,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): UseTermina
       unregister();
       document.removeEventListener('visibilitychange', handleVisibilityReconnect);
       bellDisposable.dispose();
+      clipboardDisposable.dispose();
       const ws = wsRef.current;
       if (ws) {
         ws.onclose = null;

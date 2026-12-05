@@ -94,6 +94,32 @@ export function TerminalPane({ sessionId, active, visible, fontSize = 14 }: Term
     }
   }, []);
 
+  const handleClipboardWrite = useCallback(
+    (text: string) => {
+      const clipboard = navigator.clipboard;
+      if (!active || visible === false || document.hidden || !document.hasFocus() || !clipboard) {
+        return;
+      }
+      const id = 'terminal-clipboard';
+      const copy = async () => {
+        await clipboard.writeText(text);
+        toast.success('Copied to clipboard', { id });
+      };
+      void copy().catch(() => {
+        toast('Terminal text ready to copy', {
+          id,
+          action: {
+            label: 'Copy',
+            onClick: () => {
+              void copy().catch(() => toast.error('Could not write to clipboard', { id }));
+            },
+          },
+        });
+      });
+    },
+    [active, visible],
+  );
+
   const { terminalRef, terminal, fitAddon, searchAddon, fit } = useXTerm({
     fontSize,
     onData: handleData,
@@ -105,6 +131,7 @@ export function TerminalPane({ sessionId, active, visible, fontSize = 14 }: Term
     sessionId,
     terminal,
     onExit: handleExit,
+    onClipboardWrite: handleClipboardWrite,
   });
 
   // When connected, force a single canvas repaint after scrollback is written.

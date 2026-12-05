@@ -33,6 +33,16 @@ Once you've [started TermBeam](../getting-started/) and connected from your devi
 - Supports **regex** matching with next/previous navigation
 - Press <kbd>Escape</kbd> to close the search bar
 
+### Sixel Graphics
+
+TermBeam displays inline images from programs that emit Sixel graphics. For example, use Chafa on the host to display an image in the terminal.
+
+```bash
+chafa -f sixels --size 40x15 image.png
+```
+
+Inside a terminal multiplexer, Sixel also needs to be supported by the multiplexer.
+
 ### Tools panel
 
 - Press <kbd>Ctrl+K</kbd> / <kbd>Cmd+K</kbd> (or tap the floating ▦ button in the top-right) to open the **Tools panel**

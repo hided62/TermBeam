@@ -130,7 +130,7 @@ export function useXTerm(options: UseXTermOptions = {}): UseXTermReturn {
     term.loadAddon(webLinks);
     term.loadAddon(
       new ImageAddon({
-        iipSupport: false,
+        iipSupport: true,
         pixelLimit: 2048 * 2048,
         sixelSizeLimit: 4 * 1024 * 1024,
         storageLimit: 32,

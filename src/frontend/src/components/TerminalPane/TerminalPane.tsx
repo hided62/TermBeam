@@ -9,6 +9,7 @@ import { useSessionStore } from '@/stores/sessionStore';
 import { useUIStore } from '@/stores/uiStore';
 import { uploadImage } from '@/services/api';
 import { BootSequence } from './BootSequence';
+import { bindDesktopLinkGestures, openTerminalLinkAt } from './terminalLinkGestures';
 import styles from './TerminalPane.module.css';
 
 function isEditable(el: HTMLElement | null): boolean {
@@ -183,6 +184,10 @@ export function TerminalPane({ sessionId, active, visible, fontSize = 14 }: Term
   }, [terminal, firstByteSeen]);
 
   const showBootSequence = !exited && !hadConnectedRef.current;
+  const isVisible = visible ?? active;
+  useEffect(() => {
+    if (terminal && isVisible) return bindDesktopLinkGestures(terminal);
+  }, [terminal, isVisible]);
 
   // On mobile, our touch scroll handler prevents touchmove default, which
   // blocks the browser from synthesising click events. We need a persistent
@@ -193,7 +198,6 @@ export function TerminalPane({ sessionId, active, visible, fontSize = 14 }: Term
   // In split view, both panes are visible — register on any visible pane so
   // tapping the unfocused pane activates it and moves keyboard focus there.
   const setActiveId = useSessionStore((s) => s.setActiveId);
-  const isVisible = visible ?? active;
   useEffect(() => {
     if (!terminal || !isVisible) return;
     const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
@@ -202,90 +206,102 @@ export function TerminalPane({ sessionId, active, visible, fontSize = 14 }: Term
     const el = paneRef.current;
     if (!el) return;
 
-    let startX = 0;
-    let startY = 0;
-    let startTarget: Element | null = null;
+    let tap: { x: number; y: number; target: Element } | undefined;
     const TAP_THRESHOLD = 10;
 
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 1) {
-        startX = e.touches[0]!.clientX;
-        startY = e.touches[0]!.clientY;
-        startTarget = e.target as Element | null;
-      }
+      tap = undefined;
+      if (e.touches.length !== 1 || !(e.target instanceof Element)) return;
+      const { clientX: x, clientY: y } = e.touches[0]!;
+      tap = { x, y, target: e.target };
+    };
+    const moved = (touch: Touch, start: NonNullable<typeof tap>) =>
+      Math.abs(touch.clientX - start.x) >= TAP_THRESHOLD ||
+      Math.abs(touch.clientY - start.y) >= TAP_THRESHOLD;
+    const onTouchMove = (e: TouchEvent) => {
+      if (tap && moved(e.changedTouches[0]!, tap)) tap = undefined;
+    };
+    const onTouchCancel = () => {
+      tap = undefined;
     };
     const onTouchEnd = (e: TouchEvent) => {
-      if (!startTarget) return;
-      const touch = e.changedTouches[0]!;
-      const dx = touch.clientX - startX;
-      const dy = touch.clientY - startY;
-      if (Math.abs(dx) < TAP_THRESHOLD && Math.abs(dy) < TAP_THRESHOLD) {
-        // Check the original touchstart target — not elementFromPoint at
-        // touchend time. UI buttons (e.g. scroll-to-bottom) may disappear
-        // between touchstart and touchend, causing elementFromPoint to
-        // resolve to the terminal behind them and incorrectly open the
-        // mobile keyboard.
-        if (startTarget && terminalRef.current?.contains(startTarget)) {
-          if (!active) setActiveId(sessionId);
-          // Mark this as a user-gesture focus so all programmatic refocus
-          // paths skip for the next ~700ms — iOS dismisses the keyboard if
-          // any non-gesture .focus() lands during the open animation.
-          lastTouchFocusAtRef.current = Date.now();
-          terminal.focus();
-          terminal.textarea?.focus({ preventScroll: true }); // xterm.js #789 workaround
-
-          // Forward tap as synthetic mouse events so xterm.js can report
-          // click coordinates to TUI apps (gh, vim, fzf, etc.) that have
-          // enabled mouse tracking mode. When no app has mouse mode active,
-          // xterm.js ignores the mouse event — no side effects.
-          //
-          // CRITICAL: defer this past the iOS keyboard-open animation
-          // (~250-500ms). Dispatching mouse events synchronously triggers
-          // xterm internal DOM/focus churn that races with iOS's keyboard
-          // animation and dismisses the just-opened keyboard, especially
-          // on bottom-half taps where iOS is also trying to scroll the
-          // tap target into view.
-          const xtermEl = terminal.element;
-          if (xtermEl) {
-            const mouseOpts: MouseEventInit = {
-              clientX: startX,
-              clientY: startY,
-              button: 0,
-              buttons: 1,
-              bubbles: true,
-              cancelable: true,
-            };
-            setTimeout(() => {
-              // Skip if user has interacted again in the meantime — another
-              // touch-focus would be in progress and re-dispatching mouse
-              // events would fire xterm's INTERNAL .focus() (xterm's own
-              // mousedown handler calls this.focus() unconditionally),
-              // bypassing our focus guards and dismissing iOS's keyboard.
-              if (inTouchFocusWindow()) return;
-              // Also bail if textarea no longer has focus — the user moved
-              // on (overlay opened, switched panes, etc.) and forwarding the
-              // tap as a mouse event would steal focus back.
-              if (document.activeElement !== terminal.textarea) return;
-              xtermEl.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
-              xtermEl.dispatchEvent(new MouseEvent('mouseup', { ...mouseOpts, buttons: 0 }));
-            }, TOUCH_FOCUS_GUARD_MS + 150);
-          }
-
-          // CRITICAL: prevent iOS from synthesizing a click event ~300ms later.
-          // That synthetic click would fire handlePaneClick which calls
-          // terminal.focus() AGAIN — landing mid-flight in iOS's keyboard-open
-          // animation and causing the keyboard to flicker open then close.
-          // The focus is already done above; we don't need the click.
+      const start = tap;
+      tap = undefined;
+      if (!start || e.touches.length || moved(e.changedTouches[0]!, start)) return;
+      const { x: startX, y: startY, target: startTarget } = start;
+      // Check the original touchstart target — not elementFromPoint at
+      // touchend time. UI buttons (e.g. scroll-to-bottom) may disappear
+      // between touchstart and touchend, causing elementFromPoint to
+      // resolve to the terminal behind them and incorrectly open the
+      // mobile keyboard.
+      if (terminalRef.current?.contains(startTarget)) {
+        if (openTerminalLinkAt(startTarget, { clientX: startX, clientY: startY })) {
           e.preventDefault();
+          return;
         }
+        if (!active) setActiveId(sessionId);
+        // Mark this as a user-gesture focus so all programmatic refocus
+        // paths skip for the next ~700ms — iOS dismisses the keyboard if
+        // any non-gesture .focus() lands during the open animation.
+        lastTouchFocusAtRef.current = Date.now();
+        terminal.focus();
+        terminal.textarea?.focus({ preventScroll: true }); // xterm.js #789 workaround
+
+        // Forward tap as synthetic mouse events so xterm.js can report
+        // click coordinates to TUI apps (gh, vim, fzf, etc.) that have
+        // enabled mouse tracking mode. When no app has mouse mode active,
+        // xterm.js ignores the mouse event — no side effects.
+        //
+        // CRITICAL: defer this past the iOS keyboard-open animation
+        // (~250-500ms). Dispatching mouse events synchronously triggers
+        // xterm internal DOM/focus churn that races with iOS's keyboard
+        // animation and dismisses the just-opened keyboard, especially
+        // on bottom-half taps where iOS is also trying to scroll the
+        // tap target into view.
+        const xtermEl = terminal.element;
+        if (xtermEl) {
+          const mouseOpts: MouseEventInit = {
+            clientX: startX,
+            clientY: startY,
+            button: 0,
+            buttons: 1,
+            bubbles: true,
+            cancelable: true,
+          };
+          setTimeout(() => {
+            // Skip if user has interacted again in the meantime — another
+            // touch-focus would be in progress and re-dispatching mouse
+            // events would fire xterm's INTERNAL .focus() (xterm's own
+            // mousedown handler calls this.focus() unconditionally),
+            // bypassing our focus guards and dismissing iOS's keyboard.
+            if (inTouchFocusWindow()) return;
+            // Also bail if textarea no longer has focus — the user moved
+            // on (overlay opened, switched panes, etc.) and forwarding the
+            // tap as a mouse event would steal focus back.
+            if (document.activeElement !== terminal.textarea) return;
+            xtermEl.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+            xtermEl.dispatchEvent(new MouseEvent('mouseup', { ...mouseOpts, buttons: 0 }));
+          }, TOUCH_FOCUS_GUARD_MS + 150);
+        }
+
+        // CRITICAL: prevent iOS from synthesizing a click event ~300ms later.
+        // That synthetic click would fire handlePaneClick which calls
+        // terminal.focus() AGAIN — landing mid-flight in iOS's keyboard-open
+        // animation and causing the keyboard to flicker open then close.
+        // The focus is already done above; we don't need the click.
+        e.preventDefault();
       }
     };
 
     el.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true, capture: true });
     el.addEventListener('touchend', onTouchEnd, { capture: true });
+    el.addEventListener('touchcancel', onTouchCancel, { capture: true });
     return () => {
       el.removeEventListener('touchstart', onTouchStart, { capture: true });
+      el.removeEventListener('touchmove', onTouchMove, { capture: true });
       el.removeEventListener('touchend', onTouchEnd, { capture: true });
+      el.removeEventListener('touchcancel', onTouchCancel, { capture: true });
     };
   }, [terminal, isVisible, active, sessionId, setActiveId]);
 
